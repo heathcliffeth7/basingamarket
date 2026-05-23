@@ -3,7 +3,10 @@ use std::{net::SocketAddr, path::PathBuf};
 use basingamarket_api::{
     backfill_legacy_cash_trade_market_ids, serve, AppState, MarketPriceProvider,
 };
-use basingamarket_db::InMemoryProjectionStore;
+use basingamarket_db::{
+    create_cash_projection_backup, InMemoryProjectionStore, ProjectionBackupKind,
+    ProjectionBackupStatus,
+};
 use basingamarket_observability::init_tracing;
 use basingamarket_realtime::MemoryEventBus;
 
@@ -24,6 +27,30 @@ async fn main() -> anyhow::Result<()> {
             path = %projection_store_path.display(),
             "loaded cash projection snapshot"
         );
+        if let Some(manifest) =
+            create_cash_projection_backup(&projection_store_path, ProjectionBackupKind::Startup)
+                .await?
+        {
+            match manifest.status {
+                ProjectionBackupStatus::Healthy => tracing::info!(
+                    path = %manifest.backup_path,
+                    sha256 = %manifest.snapshot_sha256,
+                    profiles = manifest.counts.profiles,
+                    cash_balances = manifest.counts.cash_balances,
+                    history_entries = manifest.counts.account_history_entries,
+                    "created startup projection backup"
+                ),
+                ProjectionBackupStatus::Suspicious => tracing::warn!(
+                    path = %manifest.backup_path,
+                    sha256 = %manifest.snapshot_sha256,
+                    profiles = manifest.counts.profiles,
+                    cash_balances = manifest.counts.cash_balances,
+                    history_entries = manifest.counts.account_history_entries,
+                    warning = ?manifest.warning,
+                    "created suspicious startup projection backup"
+                ),
+            }
+        }
     }
     let state = AppState::new(store, MemoryEventBus::default())
         .with_projection_store_path(Some(projection_store_path))

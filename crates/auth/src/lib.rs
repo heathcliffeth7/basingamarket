@@ -83,6 +83,14 @@ pub struct PrivyLinkedAccount {
     pub account_type: String,
     pub address: Option<String>,
     pub chain_type: Option<String>,
+    #[serde(default)]
+    pub subject: Option<String>,
+    #[serde(default)]
+    pub username: Option<String>,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub profile_picture_url: Option<String>,
 }
 
 impl VerifiedPrivyIdentityClaims {
@@ -207,10 +215,20 @@ pub fn parse_privy_linked_accounts(
             let chain_type = read_string_field(object, "chainType")
                 .or_else(|| read_string_field(object, "chain_type"))
                 .map(str::to_owned);
+            let subject = read_string_field(object, "subject").map(str::to_owned);
+            let username = read_string_field(object, "username").map(str::to_owned);
+            let name = read_string_field(object, "name").map(str::to_owned);
+            let profile_picture_url = read_string_field(object, "profilePictureUrl")
+                .or_else(|| read_string_field(object, "profile_picture_url"))
+                .map(str::to_owned);
             Ok(PrivyLinkedAccount {
                 account_type,
                 address,
                 chain_type,
+                subject,
+                username,
+                name,
+                profile_picture_url,
             })
         })
         .collect()
@@ -456,6 +474,33 @@ mod tests {
             &accounts,
             "So11111111111111111111111111111111111111112"
         ));
+    }
+
+    #[test]
+    fn parses_privy_twitter_oauth_linked_account_fields() {
+        let linked_accounts = serde_json::json!([
+            {
+                "type": "twitter_oauth",
+                "subject": "twitter-user-123",
+                "username": "Signal_Runner",
+                "name": "Signal Runner",
+                "profilePictureUrl": "https://pbs.twimg.com/profile_images/signal.jpg"
+            }
+        ]);
+
+        let accounts = parse_privy_linked_accounts(Some(&linked_accounts)).unwrap();
+        let twitter = accounts
+            .iter()
+            .find(|account| account.account_type == "twitter_oauth")
+            .unwrap();
+
+        assert_eq!(twitter.subject.as_deref(), Some("twitter-user-123"));
+        assert_eq!(twitter.username.as_deref(), Some("Signal_Runner"));
+        assert_eq!(twitter.name.as_deref(), Some("Signal Runner"));
+        assert_eq!(
+            twitter.profile_picture_url.as_deref(),
+            Some("https://pbs.twimg.com/profile_images/signal.jpg")
+        );
     }
 
     #[test]

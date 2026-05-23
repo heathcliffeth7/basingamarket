@@ -9,9 +9,11 @@ mod devnet_round_bootstrap;
 mod error;
 mod health;
 mod http_config;
+mod market_curve_inputs;
 mod metrics;
 mod privy_users;
 mod profile_activity;
+mod profile_metadata;
 mod profile_tickets;
 mod protocol_markets;
 mod public_format;
@@ -78,6 +80,7 @@ pub struct AppState {
     pub(crate) devnet_round_bootstrap_requests: devnet_round_bootstrap::DevnetRoundBootstrapQueue,
     market_ws_sequences: Arc<tokio::sync::RwLock<HashMap<u64, u64>>>,
     projection_store_path: Option<Arc<PathBuf>>,
+    projection_store_write_lock: Arc<tokio::sync::Mutex<()>>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -106,6 +109,7 @@ impl AppState {
                 devnet_round_bootstrap::DevnetRoundBootstrapQueue::default(),
             market_ws_sequences: Arc::new(tokio::sync::RwLock::new(HashMap::new())),
             projection_store_path: None,
+            projection_store_write_lock: Arc::new(tokio::sync::Mutex::new(())),
         }
     }
 
@@ -154,8 +158,23 @@ impl AppState {
 
     pub(crate) async fn persist_cash_projection(&self) -> Result<(), ApiError> {
         if let Some(path) = &self.projection_store_path {
+            let _guard = self.projection_store_write_lock.lock().await;
             self.store
                 .save_cash_projection_snapshot(path.as_ref())
+                .await
+                .map_err(ApiError::internal)?;
+        }
+        Ok(())
+    }
+
+    pub(crate) async fn persist_profile_metadata(
+        &self,
+        profile: basingamarket_db::ProfileRow,
+    ) -> Result<(), ApiError> {
+        if let Some(path) = &self.projection_store_path {
+            let _guard = self.projection_store_write_lock.lock().await;
+            self.store
+                .save_profile_to_cash_projection_snapshot(path.as_ref(), profile)
                 .await
                 .map_err(ApiError::internal)?;
         }
@@ -409,7 +428,14 @@ pub fn build_router(state: AppState) -> Router {
             "/profiles/{address}/activity",
             get(profile_activity::get_profile_activity),
         )
-        .route("/profiles/{address}", get(get_profile))
+        .route(
+            "/profiles/{address}/x-account/sync",
+            post(profile_metadata::sync_x_account),
+        )
+        .route(
+            "/profiles/{address}",
+            get(profile_metadata::get_profile).patch(profile_metadata::update_profile),
+        )
         .route("/ws/markets", get(websocket::ws_markets))
         .route("/ws/markets/{id}", get(websocket::ws_market))
         .layer(http_config::cors_layer())
@@ -496,19 +522,15 @@ async fn get_market_curve(
     let now_ts = chrono::Utc::now().timestamp();
     let round_id = crypto_projection::market_curve_round_id(&market, now_ts, query.start_at)
         .ok_or_else(|| ApiError::not_found("curve_not_found", "Curve projection bulunamadi."))?;
-    let cash_volumes = crypto_projection::CashCurveVolumes {
-        up: state.store.cash_trade_side_volume(id, round_id, "UP").await,
-        down: state
-            .store
-            .cash_trade_side_volume(id, round_id, "DOWN")
-            .await,
-    };
+    let (cash_volumes, listed_best_asks) =
+        market_curve_inputs::market_curve_inputs_for_round(&state, id, round_id).await;
     let response = crypto_projection::market_curve_response(
         &market,
         &outcomes,
         now_ts,
         query.start_at,
         cash_volumes,
+        listed_best_asks,
     )
     .ok_or_else(|| ApiError::not_found("curve_not_found", "Curve projection bulunamadi."))?;
 
@@ -817,21 +839,6 @@ async fn get_share_card(
     Ok(Json(ShareCardResponse::from(row)))
 }
 
-async fn get_profile(
-    State(state): State<AppState>,
-    Path(address): Path<String>,
-) -> Result<Json<Value>, ApiError> {
-    let wallet_address = normalize_solana_pubkey(&address)
-        .map_err(|_| ApiError::bad_request("invalid_address", "Wallet address gecersiz."))?;
-    let profile = state.store.get_profile(&wallet_address).await;
-
-    Ok(Json(json!({
-        "wallet_address": wallet_address,
-        "display_name": profile.as_ref().and_then(|profile| profile.display_name.clone()),
-        "avatar_url": profile.and_then(|profile| profile.avatar_url)
-    })))
-}
-
 async fn get_profile_cash(
     State(state): State<AppState>,
     Path(address): Path<String>,
@@ -847,7 +854,7 @@ async fn get_profile_cash(
     )))
 }
 
-fn require_privy_session(
+pub(crate) fn require_privy_session(
     state: &AppState,
     headers: &HeaderMap,
 ) -> Result<VerifiedPrivyClaims, ApiError> {

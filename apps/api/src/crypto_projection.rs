@@ -28,6 +28,12 @@ pub struct CashCurveVolumes {
     pub down: Amount,
 }
 
+#[derive(Debug, Clone, Copy, Default)]
+pub struct CurveListedBestAsks {
+    pub up: Option<Amount>,
+    pub down: Option<Amount>,
+}
+
 #[derive(Debug, Serialize)]
 pub struct MarketCurveResponse {
     market_id: String,
@@ -99,6 +105,7 @@ pub fn market_curve_response(
     now_ts: i64,
     selected_start_at: Option<i64>,
     cash_volumes: CashCurveVolumes,
+    listed_best_asks: CurveListedBestAsks,
 ) -> Option<MarketCurveResponse> {
     let stream = phase_one_stream_for_market_id(market.market_id)?;
     let live = market.status == MarketStatus::Open;
@@ -106,8 +113,8 @@ pub fn market_curve_response(
         price_round_window(market, &stream, now_ts, live, selected_start_at)?;
     let up_volume = outcome_volume(outcomes, 0).saturating_add(cash_volumes.up);
     let down_volume = outcome_volume(outcomes, 1).saturating_add(cash_volumes.down);
-    let up = side_response(Side::Up, up_volume);
-    let down = side_response(Side::Down, down_volume);
+    let up = side_response(Side::Up, up_volume, listed_best_asks.up);
+    let down = side_response(Side::Down, down_volume, listed_best_asks.down);
 
     Some(MarketCurveResponse {
         market_id: market.market_id.to_string(),
@@ -203,16 +210,20 @@ pub fn asset_image_url(asset: Asset) -> &'static str {
     }
 }
 
-fn side_response(side: Side, volume: Amount) -> CurveSideResponse {
+fn side_response(side: Side, volume: Amount, listed_best_ask: Option<Amount>) -> CurveSideResponse {
     let metrics = curve_metrics(volume);
     let fresh_mint_price = metrics.price.to_string();
+    let (best_entry_price, best_entry_source) = match listed_best_ask {
+        Some(price) if price <= metrics.price => (price.to_string(), "listed_token"),
+        _ => (fresh_mint_price.clone(), "fresh_curve"),
+    };
     CurveSideResponse {
         side: side_label(side),
         price: fresh_mint_price.clone(),
-        best_entry_price: fresh_mint_price.clone(),
-        best_entry_source: "fresh_curve",
+        best_entry_price,
+        best_entry_source,
         fresh_mint_price: fresh_mint_price.clone(),
-        listed_best_ask_price: None,
+        listed_best_ask_price: listed_best_ask.map(|price| price.to_string()),
         last_trade_price: None,
         token_supply: metrics.token_supply.to_string(),
         market_cap: metrics.market_cap.to_string(),

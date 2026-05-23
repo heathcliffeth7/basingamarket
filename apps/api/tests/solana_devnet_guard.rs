@@ -5,9 +5,9 @@ use axum::{
 };
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use basingamarket_api::{build_router, AppState};
-use basingamarket_auth::{PrivyAccessTokenClaims, PrivyAuthConfig};
+use basingamarket_auth::{PrivyAccessTokenClaims, PrivyAuthConfig, PrivyIdentityTokenClaims};
 use basingamarket_chain::{decode_solana_pubkey, encode_base58_bytes, SolanaDevnetConfig};
-use basingamarket_db::{CashBalanceRow, InMemoryProjectionStore};
+use basingamarket_db::{CashBalanceRow, InMemoryProjectionStore, ProfileRow};
 use basingamarket_domain::crypto_rounds::current_round_id;
 use basingamarket_realtime::MemoryEventBus;
 use ed25519_dalek::{Signer, SigningKey as Ed25519SigningKey};
@@ -72,6 +72,55 @@ fn valid_privy_token() -> String {
             iss: "privy.io".to_owned(),
             sid: "session-1".to_owned(),
             sub: "did:privy:user-1".to_owned(),
+        },
+        &EncodingKey::from_ec_pem(test_es256_keys().signing_pem.as_bytes()).unwrap(),
+    )
+    .unwrap()
+}
+
+fn valid_privy_identity_token(wallet_address: &str) -> String {
+    encode_privy_identity_token(wallet_address, None)
+}
+
+fn valid_privy_identity_token_with_x(wallet_address: &str) -> String {
+    encode_privy_identity_token(
+        wallet_address,
+        Some(json!({
+            "type": "twitter_oauth",
+            "subject": "twitter-subject-1",
+            "username": "Signal_Runner",
+            "name": "Signal Runner",
+            "profilePictureUrl": "https://pbs.twimg.com/profile.jpg"
+        })),
+    )
+}
+
+fn encode_privy_identity_token(wallet_address: &str, twitter_account: Option<Value>) -> String {
+    let now = get_current_timestamp();
+    let mut linked_accounts = vec![
+        json!({
+            "type": "google_oauth",
+            "subject": "google-user"
+        }),
+        json!({
+            "type": "wallet",
+            "address": wallet_address,
+            "chainType": "solana",
+            "walletClientType": "privy"
+        }),
+    ];
+    if let Some(twitter_account) = twitter_account {
+        linked_accounts.push(twitter_account);
+    }
+    encode(
+        &Header::new(Algorithm::ES256),
+        &PrivyIdentityTokenClaims {
+            aud: TEST_APP_ID.to_owned(),
+            exp: now + 3600,
+            iat: now,
+            iss: "privy.io".to_owned(),
+            sub: "did:privy:user-1".to_owned(),
+            linked_accounts: Some(Value::String(Value::Array(linked_accounts).to_string())),
         },
         &EncodingKey::from_ec_pem(test_es256_keys().signing_pem.as_bytes()).unwrap(),
     )
@@ -310,6 +359,42 @@ async fn post_buy_intent_on_state(state: &AppState, round_id: u64) -> (StatusCod
     (status, json)
 }
 
+async fn post_cash_buy_on_app(
+    app: Router,
+    round_id: u64,
+    buyer_wallet: &str,
+    wallet_session: &str,
+) -> (StatusCode, Value) {
+    let response = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/rounds/{round_id}/cash-buy"))
+                .header(
+                    header::AUTHORIZATION,
+                    format!("Bearer {}", valid_privy_token()),
+                )
+                .header("x-bm-wallet-session", wallet_session)
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({
+                        "buyer_wallet": buyer_wallet,
+                        "side": "UP",
+                        "usdc_in": "1000000",
+                        "market_id": 1
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let status = response.status();
+    let body = response.into_body().collect().await.unwrap().to_bytes();
+    let json: Value = serde_json::from_slice(&body).unwrap();
+    (status, json)
+}
+
 async fn get_bootstrap_requests(state: &AppState) -> Value {
     let response = build_router(state.clone())
         .oneshot(
@@ -508,12 +593,7 @@ async fn buy_intent_missing_devnet_round_account_returns_json_404() {
     assert_eq!(status, StatusCode::NOT_FOUND);
     assert_eq!(json["code"], "round_not_initialized");
     let requests = get_bootstrap_requests(&state).await;
-    assert_eq!(requests.as_array().unwrap().len(), 1);
-    assert_eq!(requests[0]["market_id"], "1");
-    assert_eq!(requests[0]["round_id"], round_id.to_string());
-    assert_eq!(requests[0]["asset"], "BTC");
-    assert_eq!(requests[0]["duration_seconds"], 300);
-    assert_eq!(requests[0]["interval"], "5m");
+    assert_eq!(requests.as_array().unwrap().len(), 0);
 }
 
 #[tokio::test]
@@ -526,9 +606,22 @@ async fn devnet_round_bootstrap_request_delete_clears_pending_request() {
         rpc_missing_account(),
     ])
     .await;
-    let state = app_state().with_chain_config(ready_cash_chain_config_with_program_rpc(rpc_url));
-    let (status, _) = post_buy_intent_on_state(&state, round_id).await;
+    let state = app_state()
+        .with_auth_config(Some(test_auth_config()))
+        .with_chain_config(ready_cash_chain_config_with_program_rpc(rpc_url));
+    let app = build_router(state.clone());
+    let (wallet, signing_key) = wallet_fixture(42);
+    let wallet_session = wallet_session_token(&app, &wallet, &signing_key).await;
+    let (status, _) = post_cash_buy_on_app(app, round_id, &wallet, &wallet_session).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(
+        get_bootstrap_requests(&state)
+            .await
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
 
     assert_eq!(
         delete_bootstrap_request(&state, 1, round_id).await,
@@ -837,6 +930,387 @@ async fn profile_route_preserves_solana_pubkey_casing() {
     let json: Value = serde_json::from_slice(&body).unwrap();
 
     assert_eq!(json["wallet_address"], TEST_SOLANA_PUBKEY);
+    assert_eq!(json["username"], Value::Null);
+}
+
+#[tokio::test]
+async fn profile_route_resolves_username_identifiers() {
+    let state = app_state();
+    state
+        .store
+        .upsert_profile(ProfileRow {
+            wallet_address: TEST_SOLANA_PUBKEY.to_owned(),
+            username: Some("signal_runner".to_owned()),
+            x_subject: Some("twitter-subject".to_owned()),
+            x_username: Some("signal_runner".to_owned()),
+            x_display_name: Some("Signal Runner".to_owned()),
+            x_avatar_url: None,
+            x_verified_at: Some(chrono::Utc::now()),
+            display_name: Some("Signal Runner".to_owned()),
+            avatar_url: None,
+            updated_at: chrono::Utc::now(),
+        })
+        .await;
+
+    for identifier in ["@Signal_Runner", "signal_runner"] {
+        let response = build_router(state.clone())
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/profiles/{identifier}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        let json: Value = serde_json::from_slice(&body).unwrap();
+
+        assert_eq!(json["wallet_address"], TEST_SOLANA_PUBKEY);
+        assert_eq!(json["username"], "signal_runner");
+        assert_eq!(json["x_profile_url"], "https://x.com/signal_runner");
+        assert_eq!(json["x_username"], "signal_runner");
+        assert_eq!(json["x_display_name"], "Signal Runner");
+        assert_eq!(json["display_name"], "Signal Runner");
+    }
+}
+
+#[tokio::test]
+async fn missing_username_profile_returns_not_found() {
+    let response = build_router(app_state())
+        .oneshot(
+            Request::builder()
+                .uri("/profiles/missing_user")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let status = response.status();
+    let body = response.into_body().collect().await.unwrap().to_bytes();
+    let json: Value = serde_json::from_slice(&body).unwrap();
+
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(json["code"], "profile_not_found");
+}
+
+#[tokio::test]
+async fn profile_username_patch_requires_owner_and_updates_handle() {
+    let (wallet, signing_key) = wallet_fixture(7);
+    let state = app_state().with_auth_config(Some(test_auth_config()));
+    let app = build_router(state);
+    let wallet_session = wallet_session_token(&app, &wallet, &signing_key).await;
+    let auth_header = format!("Bearer {}", valid_privy_token());
+
+    let response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PATCH")
+                .uri(format!("/profiles/{wallet}"))
+                .header(header::AUTHORIZATION, &auth_header)
+                .header("x-bm-wallet-session", wallet_session)
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({ "username": "@Signal_Runner" }).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let body = response.into_body().collect().await.unwrap().to_bytes();
+    let json: Value = serde_json::from_slice(&body).unwrap();
+
+    assert_eq!(json["wallet_address"], wallet);
+    assert_eq!(json["username"], "signal_runner");
+
+    let response = app
+        .oneshot(
+            Request::builder()
+                .uri("/profiles/@signal_runner")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let body = response.into_body().collect().await.unwrap().to_bytes();
+    let json: Value = serde_json::from_slice(&body).unwrap();
+
+    assert_eq!(json["wallet_address"], wallet);
+    assert_eq!(json["username"], "signal_runner");
+}
+
+#[tokio::test]
+async fn profile_x_account_sync_requires_linked_twitter_account() {
+    let (wallet, _) = wallet_fixture(12);
+    let state = app_state().with_auth_config(Some(test_auth_config()));
+    let app = build_router(state);
+    let auth_header = format!("Bearer {}", valid_privy_token());
+
+    let response = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/profiles/{wallet}/x-account/sync"))
+                .header(header::AUTHORIZATION, &auth_header)
+                .header("x-bm-identity-token", valid_privy_identity_token(&wallet))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let status = response.status();
+    let body = response.into_body().collect().await.unwrap().to_bytes();
+    let json: Value = serde_json::from_slice(&body).unwrap();
+
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(json["code"], "x_account_not_linked");
+}
+
+#[tokio::test]
+async fn profile_x_account_sync_rejects_non_owner() {
+    let (wallet, _) = wallet_fixture(14);
+    let (other_wallet, _) = wallet_fixture(15);
+    let state = app_state().with_auth_config(Some(test_auth_config()));
+    let app = build_router(state);
+    let auth_header = format!("Bearer {}", valid_privy_token());
+
+    let response = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/profiles/{wallet}/x-account/sync"))
+                .header(header::AUTHORIZATION, &auth_header)
+                .header(
+                    "x-bm-identity-token",
+                    valid_privy_identity_token_with_x(&other_wallet),
+                )
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let status = response.status();
+    let body = response.into_body().collect().await.unwrap().to_bytes();
+    let json: Value = serde_json::from_slice(&body).unwrap();
+
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(json["code"], "wallet_session_wallet_mismatch");
+}
+
+#[tokio::test]
+async fn profile_x_account_sync_persists_verified_x_without_clearing_username() {
+    let (wallet, signing_key) = wallet_fixture(13);
+    let state = app_state().with_auth_config(Some(test_auth_config()));
+    let app = build_router(state);
+    let wallet_session = wallet_session_token(&app, &wallet, &signing_key).await;
+    let auth_header = format!("Bearer {}", valid_privy_token());
+
+    let username_response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PATCH")
+                .uri(format!("/profiles/{wallet}"))
+                .header(header::AUTHORIZATION, &auth_header)
+                .header("x-bm-wallet-session", &wallet_session)
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({ "username": "signal_runner" }).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(username_response.status(), StatusCode::OK);
+
+    let response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/profiles/{wallet}/x-account/sync"))
+                .header(header::AUTHORIZATION, &auth_header)
+                .header(
+                    "x-bm-identity-token",
+                    valid_privy_identity_token_with_x(&wallet),
+                )
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let body = response.into_body().collect().await.unwrap().to_bytes();
+    let json: Value = serde_json::from_slice(&body).unwrap();
+
+    assert_eq!(json["wallet_address"], wallet);
+    assert_eq!(json["username"], "signal_runner");
+    assert_eq!(json["x_username"], "signal_runner");
+    assert_eq!(json["x_profile_url"], "https://x.com/signal_runner");
+    assert_eq!(json["x_display_name"], "Signal Runner");
+    assert_eq!(json["x_avatar_url"], "https://pbs.twimg.com/profile.jpg");
+
+    let response = app
+        .oneshot(
+            Request::builder()
+                .uri(format!("/profiles/{wallet}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let body = response.into_body().collect().await.unwrap().to_bytes();
+    let json: Value = serde_json::from_slice(&body).unwrap();
+
+    assert_eq!(json["x_profile_url"], "https://x.com/signal_runner");
+}
+
+#[tokio::test]
+async fn profile_username_patch_rejects_non_owner() {
+    let (wallet, _) = wallet_fixture(8);
+    let (other_wallet, other_signing_key) = wallet_fixture(9);
+    let state = app_state().with_auth_config(Some(test_auth_config()));
+    let app = build_router(state);
+    let wallet_session = wallet_session_token(&app, &other_wallet, &other_signing_key).await;
+    let auth_header = format!("Bearer {}", valid_privy_token());
+
+    let response = app
+        .oneshot(
+            Request::builder()
+                .method("PATCH")
+                .uri(format!("/profiles/{wallet}"))
+                .header(header::AUTHORIZATION, &auth_header)
+                .header("x-bm-wallet-session", wallet_session)
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({ "username": "signal_runner" }).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let status = response.status();
+    let body = response.into_body().collect().await.unwrap().to_bytes();
+    let json: Value = serde_json::from_slice(&body).unwrap();
+
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(json["code"], "wallet_session_wallet_mismatch");
+}
+
+#[tokio::test]
+async fn profile_username_patch_validates_conflicts_and_clear() {
+    let (wallet, signing_key) = wallet_fixture(10);
+    let (other_wallet, _) = wallet_fixture(11);
+    let state = app_state().with_auth_config(Some(test_auth_config()));
+    state
+        .store
+        .upsert_profile(ProfileRow {
+            wallet_address: other_wallet,
+            username: Some("taken_name".to_owned()),
+            x_subject: None,
+            x_username: None,
+            x_display_name: None,
+            x_avatar_url: None,
+            x_verified_at: None,
+            display_name: None,
+            avatar_url: None,
+            updated_at: chrono::Utc::now(),
+        })
+        .await;
+    let app = build_router(state);
+    let wallet_session = wallet_session_token(&app, &wallet, &signing_key).await;
+    let auth_header = format!("Bearer {}", valid_privy_token());
+
+    let invalid_response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PATCH")
+                .uri(format!("/profiles/{wallet}"))
+                .header(header::AUTHORIZATION, &auth_header)
+                .header("x-bm-wallet-session", &wallet_session)
+                .header("content-type", "application/json")
+                .body(Body::from(json!({ "username": "1bad" }).to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let invalid_status = invalid_response.status();
+    let invalid_body = invalid_response
+        .into_body()
+        .collect()
+        .await
+        .unwrap()
+        .to_bytes();
+    let invalid_json: Value = serde_json::from_slice(&invalid_body).unwrap();
+
+    assert_eq!(invalid_status, StatusCode::BAD_REQUEST);
+    assert_eq!(invalid_json["code"], "invalid_username");
+
+    let conflict_response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PATCH")
+                .uri(format!("/profiles/{wallet}"))
+                .header(header::AUTHORIZATION, &auth_header)
+                .header("x-bm-wallet-session", &wallet_session)
+                .header("content-type", "application/json")
+                .body(Body::from(json!({ "username": "taken_name" }).to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let conflict_status = conflict_response.status();
+    let conflict_body = conflict_response
+        .into_body()
+        .collect()
+        .await
+        .unwrap()
+        .to_bytes();
+    let conflict_json: Value = serde_json::from_slice(&conflict_body).unwrap();
+
+    assert_eq!(conflict_status, StatusCode::CONFLICT);
+    assert_eq!(conflict_json["code"], "username_taken");
+
+    let save_response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PATCH")
+                .uri(format!("/profiles/{wallet}"))
+                .header(header::AUTHORIZATION, &auth_header)
+                .header("x-bm-wallet-session", &wallet_session)
+                .header("content-type", "application/json")
+                .body(Body::from(json!({ "username": "fresh_name" }).to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(save_response.status(), StatusCode::OK);
+
+    let clear_response = app
+        .oneshot(
+            Request::builder()
+                .method("PATCH")
+                .uri(format!("/profiles/{wallet}"))
+                .header(header::AUTHORIZATION, &auth_header)
+                .header("x-bm-wallet-session", &wallet_session)
+                .header("content-type", "application/json")
+                .body(Body::from(json!({ "username": "" }).to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let body = clear_response
+        .into_body()
+        .collect()
+        .await
+        .unwrap()
+        .to_bytes();
+    let json: Value = serde_json::from_slice(&body).unwrap();
+
+    assert_eq!(json["wallet_address"], wallet);
+    assert_eq!(json["username"], Value::Null);
 }
 
 #[tokio::test]
@@ -853,7 +1327,12 @@ async fn zero_x_profile_addresses_are_rejected() {
         .await
         .unwrap();
 
-    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let status = response.status();
+    let body = response.into_body().collect().await.unwrap().to_bytes();
+    let json: Value = serde_json::from_slice(&body).unwrap();
+
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(json["code"], "invalid_profile_identifier");
 
     let response = app
         .oneshot(

@@ -54,6 +54,14 @@ impl ApiError {
         }
     }
 
+    pub(crate) fn conflict(code: &'static str, message: &'static str) -> Self {
+        Self {
+            status: StatusCode::CONFLICT,
+            code,
+            message,
+        }
+    }
+
     pub(crate) fn auth_not_configured() -> Self {
         Self {
             status: StatusCode::SERVICE_UNAVAILABLE,

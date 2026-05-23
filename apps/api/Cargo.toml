@@ -4,6 +4,10 @@ edition.workspace = true
 license.workspace = true
 version.workspace = true
 
+[[bin]]
+name = "projection-backup"
+path = "src/bin/projection_backup.rs"
+
 [dependencies]
 anyhow.workspace = true
 axum.workspace = true

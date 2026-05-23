@@ -184,6 +184,18 @@ pub struct TicketClaimResult {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProfileRow {
     pub wallet_address: String,
+    #[serde(default)]
+    pub username: Option<String>,
+    #[serde(default)]
+    pub x_subject: Option<String>,
+    #[serde(default)]
+    pub x_username: Option<String>,
+    #[serde(default)]
+    pub x_display_name: Option<String>,
+    #[serde(default)]
+    pub x_avatar_url: Option<String>,
+    #[serde(default)]
+    pub x_verified_at: Option<DateTime<Utc>>,
     pub display_name: Option<String>,
     pub avatar_url: Option<String>,
     pub updated_at: DateTime<Utc>,

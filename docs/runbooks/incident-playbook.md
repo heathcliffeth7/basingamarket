@@ -137,6 +137,16 @@ separately when relevant.
   BUSDC states visually distinct in the frontend.
 - Never patch local snapshots to hide a failed BUSDC mint, trade, or transfer; preserve the
   request/signature context and repair through the API/admin flow.
+- If a snapshot write reports a destructive account-history overwrite, treat it as a data
+  protection stop. Preserve `.dev/projection-store.json` and `.dev/backups/` before restarting.
+- If BUSDC balance or profile activity disappears after editing profile metadata, stop the API
+  and use the projection rebuild runbook's lost account history section. Profile metadata may be
+  copied forward, but history fields must come from an automatic snapshot backup or verified
+  signatures.
+- Before risky local projection work, run
+  `cargo run -p basingamarket-api --bin projection-backup -- backup`. Then use
+  `cargo run -p basingamarket-api --bin projection-backup -- inspect` and prefer a `healthy`
+  backup; `suspicious` backups are evidence only.
 
 ## BUSDC Withdraw Issue
 

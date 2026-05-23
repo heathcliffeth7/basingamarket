@@ -262,6 +262,9 @@ async fn seeded_state_with_price(price_header: MarketPriceHeaderResponse) -> App
 }
 
 mod busdc_mints;
+mod market_curve_realtime;
+mod profile_metadata;
+mod round_bootstrap_queue;
 mod wallet_session_flow;
 
 #[tokio::test]
@@ -424,41 +427,6 @@ async fn seed_cash_ticket(
         })
         .await
         .unwrap();
-}
-
-#[tokio::test]
-async fn market_curve_update_websocket_event_includes_cash_curve_volume() {
-    let round_id = 5_666_667;
-    let state = seeded_state_with_price(price_header_fixture("live")).await;
-    seed_cash_ticket(
-        &state,
-        TEST_SOLANA_PUBKEY,
-        99,
-        round_id,
-        "UP",
-        995_000,
-        1_900_000,
-    )
-    .await;
-    let mut subscriber = state.bus.subscribe();
-
-    websocket::publish_market_curve_updated(&state, 1, round_id)
-        .await
-        .unwrap();
-
-    let event = subscriber.recv().await.unwrap();
-    assert_eq!(
-        event.topic,
-        basingamarket_realtime::topics::MARKET_CURVE_UPDATED
-    );
-    let message = event.envelope.payload;
-    assert_eq!(message["market_id"], "1");
-    assert_eq!(message["type"], "market_curve_updated");
-    assert_eq!(message["payload"]["round_id"], round_id.to_string());
-    let sides = message["payload"]["curve"]["sides"].as_array().unwrap();
-    let up = sides.iter().find(|side| side["side"] == "UP").unwrap();
-    assert_eq!(up["volume"], "995000");
-    assert!(up["market_cap"].as_str().unwrap().parse::<u128>().unwrap() > 0);
 }
 
 #[tokio::test]
@@ -1464,7 +1432,7 @@ async fn share_card_not_found_returns_404() {
 #[tokio::test]
 async fn cors_allows_vite_dev_origins() {
     let app = build_router(app_state());
-    for method in [Method::GET, Method::DELETE] {
+    for method in [Method::GET, Method::PATCH, Method::DELETE] {
         let response = app
             .clone()
             .oneshot(
@@ -1473,6 +1441,10 @@ async fn cors_allows_vite_dev_origins() {
                     .uri("/markets")
                     .header(header::ORIGIN, "http://localhost:5173")
                     .header(header::ACCESS_CONTROL_REQUEST_METHOD, method.as_str())
+                    .header(
+                        header::ACCESS_CONTROL_REQUEST_HEADERS,
+                        "authorization,content-type,x-bm-identity-token,x-bm-wallet-session",
+                    )
                     .body(Body::empty())
                     .unwrap(),
             )
@@ -1487,5 +1459,11 @@ async fn cors_allows_vite_dev_origins() {
                 .unwrap(),
             "http://localhost:5173"
         );
+        assert!(response
+            .headers()
+            .get(header::ACCESS_CONTROL_ALLOW_HEADERS)
+            .and_then(|value| value.to_str().ok())
+            .is_some_and(|value| value.contains("x-bm-identity-token")
+                && value.contains("x-bm-wallet-session")));
     }
 }

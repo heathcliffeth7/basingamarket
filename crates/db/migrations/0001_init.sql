@@ -119,10 +119,20 @@ CREATE INDEX IF NOT EXISTS positions_history_wallet_created_idx
 
 CREATE TABLE IF NOT EXISTS profiles (
     wallet_address TEXT PRIMARY KEY,
+    username TEXT,
+    x_subject TEXT,
+    x_username TEXT,
+    x_display_name TEXT,
+    x_avatar_url TEXT,
+    x_verified_at TIMESTAMPTZ,
     display_name TEXT,
     avatar_url TEXT,
     updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+
+CREATE UNIQUE INDEX IF NOT EXISTS profiles_username_idx
+    ON profiles (username)
+    WHERE username IS NOT NULL;
 
 CREATE TABLE IF NOT EXISTS cash_balances (
     wallet_address TEXT PRIMARY KEY,

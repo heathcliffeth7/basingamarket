@@ -164,7 +164,7 @@ pub(crate) async fn create_buy_intent(
     Path(round_id): Path<u64>,
     Json(input): Json<BuyIntentRequest>,
 ) -> Result<Json<BuyIntentResponse>, ApiError> {
-    let prepared = prepare_buy(&state, round_id, &input).await?;
+    let prepared = prepare_buy(&state, round_id, &input, false).await?;
     let buyer_usdc_account =
         derive_associated_token_address(&prepared.buyer_wallet, &prepared.global_state.usdc_mint)
             .map_err(ApiError::internal)?;
@@ -288,7 +288,7 @@ async fn execute_cash_buy_inner(
     round_id: u64,
     input: BuyIntentRequest,
 ) -> Result<CashBuyResponse, ApiError> {
-    let prepared = prepare_buy(state, round_id, &input).await?;
+    let prepared = prepare_buy(state, round_id, &input, true).await?;
     let config = resolve_cash_buy_config(state)?;
     if prepared.global_state.usdc_mint != config.deposit.mint {
         return Err(ApiError::service_unavailable(
@@ -406,6 +406,7 @@ async fn prepare_buy(
     state: &AppState,
     round_id: u64,
     input: &BuyIntentRequest,
+    enqueue_missing_round: bool,
 ) -> Result<PreparedBuy, ApiError> {
     let program_id = state.chain_config.program_id.clone().ok_or_else(|| {
         ApiError::service_unavailable("program_not_configured", "Solana program id hazir degil.")
@@ -455,13 +456,15 @@ async fn prepare_buy(
     let round_state = match fetch_round(&state.chain_config, &round).await {
         Ok(round_state) => round_state,
         Err(error) if error.code == "round_not_initialized" => {
-            crate::devnet_round_bootstrap::enqueue_current_round_if_live(
-                state,
-                market_id,
-                round_id,
-                Utc::now().timestamp(),
-            )
-            .await;
+            if enqueue_missing_round {
+                crate::devnet_round_bootstrap::enqueue_current_round_if_live(
+                    state,
+                    market_id,
+                    round_id,
+                    Utc::now().timestamp(),
+                )
+                .await;
+            }
             return Err(error);
         }
         Err(error) => return Err(error),

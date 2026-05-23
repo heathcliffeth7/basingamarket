@@ -61,22 +61,15 @@ pub(crate) async fn market_curve_updated_message(
     let (start_at, _) =
         round_window(round_id, stream.duration_seconds).map_err(ApiError::internal)?;
     let outcomes = state.store.get_outcomes(market_id).await;
-    let cash_volumes = crypto_projection::CashCurveVolumes {
-        up: state
-            .store
-            .cash_trade_side_volume(market_id, round_id, "UP")
-            .await,
-        down: state
-            .store
-            .cash_trade_side_volume(market_id, round_id, "DOWN")
-            .await,
-    };
+    let (cash_volumes, listed_best_asks) =
+        crate::market_curve_inputs::market_curve_inputs_for_round(state, market_id, round_id).await;
     let Some(curve) = crypto_projection::market_curve_response(
         &market,
         &outcomes,
         Utc::now().timestamp(),
         Some(start_at),
         cash_volumes,
+        listed_best_asks,
     ) else {
         return Ok(None);
     };

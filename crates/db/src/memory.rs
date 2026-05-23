@@ -11,6 +11,7 @@ use crate::rows::{projected_at, *};
 use crate::withdrawals::{CashWithdrawalQuoteRow, CashWithdrawalRow};
 
 mod profile_activity_reads;
+mod profile_metadata;
 
 #[derive(Debug, Default)]
 pub(crate) struct ProjectionState {
@@ -149,23 +150,6 @@ impl InMemoryProjectionStore {
             .collect();
         rows.sort_by_key(|object| (object.z_index, object.ticket_id));
         rows
-    }
-
-    pub async fn get_profile(&self, wallet_address: &str) -> Option<ProfileRow> {
-        self.state
-            .read()
-            .await
-            .profiles
-            .get(wallet_address)
-            .cloned()
-    }
-
-    pub async fn upsert_profile(&self, row: ProfileRow) {
-        self.state
-            .write()
-            .await
-            .profiles
-            .insert(row.wallet_address.clone(), row);
     }
 
     pub async fn get_cash_balance(&self, wallet_address: &str) -> Option<CashBalanceRow> {

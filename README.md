@@ -10,6 +10,7 @@ versus mock/demo fallback.
 
 ## What It Does
 
+- Tokenized UP/DOWN prediction rounds with bonding-curve liquidity; side prices can rise above 1 USDC before settlement.
 - Creates protocol-owned crypto round markets on Solana.
 - Tracks short BTC / ETH / SOL rounds with Binance Spot price context.
 - Lets users browse market sentiment, inspect a live round, and manage tickets.

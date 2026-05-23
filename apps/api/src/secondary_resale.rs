@@ -263,7 +263,7 @@ pub(crate) async fn list_ticket(
         .await
         .map_err(ApiError::internal)?;
     state.persist_cash_projection().await?;
-    invalidate_market_cache(&state, context.market_id).await;
+    invalidate_market_cache_and_publish_curve(&state, context.market_id, context.round_id).await;
 
     Ok(Json(ListingResponse {
         status: "listed",
@@ -315,7 +315,7 @@ pub(crate) async fn cancel_listing(
         .await
         .map_err(ApiError::internal)?;
     state.persist_cash_projection().await?;
-    invalidate_market_cache(&state, context.market_id).await;
+    invalidate_market_cache_and_publish_curve(&state, context.market_id, context.round_id).await;
 
     Ok(Json(CancelListingResponse {
         status: "cancelled",
@@ -449,7 +449,7 @@ async fn execute_buy_listing_internal(
     if recorded {
         state.persist_cash_projection().await?;
     }
-    invalidate_market_cache(state, context.market_id).await;
+    invalidate_market_cache_and_publish_curve(state, context.market_id, context.round_id).await;
 
     Ok(BuyListingExecution {
         ticket_id,
@@ -1323,6 +1323,22 @@ fn api_event_meta(signature: &str) -> EventMeta {
 async fn invalidate_market_cache(state: &AppState, market_id: u64) {
     let _ = market_id;
     state.cache.flush().await;
+}
+
+async fn invalidate_market_cache_and_publish_curve(
+    state: &AppState,
+    market_id: u64,
+    round_id: u64,
+) {
+    invalidate_market_cache(state, market_id).await;
+    if let Err(error) =
+        crate::websocket::publish_market_curve_updated(state, market_id, round_id).await
+    {
+        tracing::warn!(
+            error = error.code,
+            "failed to publish market curve websocket update"
+        );
+    }
 }
 
 fn normalize_wallet(value: &str, field: &'static str) -> Result<String, ApiError> {
