@@ -10,6 +10,7 @@ use uuid::Uuid;
 use crate::rows::{projected_at, *};
 use crate::withdrawals::{CashWithdrawalQuoteRow, CashWithdrawalRow};
 
+mod allowance_funding;
 mod profile_activity_reads;
 mod profile_metadata;
 
@@ -32,6 +33,7 @@ pub(crate) struct ProjectionState {
     pub(crate) cash_bids: BTreeMap<String, CashBidRow>,
     pub(crate) cash_resales: BTreeMap<String, CashResaleRow>,
     pub(crate) cash_deposits: BTreeMap<String, CashDepositRow>,
+    pub(crate) allowance_fundings: BTreeMap<String, AllowanceFundingRow>,
     pub(crate) sol_deposit_quotes: BTreeMap<String, SolDepositQuoteRow>,
     pub(crate) sol_deposits: BTreeMap<String, SolDepositRow>,
     pub(crate) transfer_deposit_quotes: BTreeMap<String, TransferDepositQuoteRow>,
@@ -65,6 +67,7 @@ impl InMemoryProjectionStore {
         state.cash_bids.clear();
         state.cash_resales.clear();
         state.cash_deposits.clear();
+        state.allowance_fundings.clear();
         state.sol_deposit_quotes.clear();
         state.sol_deposits.clear();
         state.transfer_deposit_quotes.clear();

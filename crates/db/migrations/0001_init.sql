@@ -189,6 +189,28 @@ CREATE TABLE IF NOT EXISTS cash_deposits (
 CREATE INDEX IF NOT EXISTS cash_deposits_wallet_created_idx
     ON cash_deposits (wallet_address, created_at);
 
+CREATE TABLE IF NOT EXISTS allowance_fundings (
+    idempotency_key TEXT PRIMARY KEY,
+    wallet_address TEXT NOT NULL,
+    funding_signature TEXT NOT NULL UNIQUE,
+    mint TEXT NOT NULL,
+    source_token_account TEXT NOT NULL,
+    vault_token_account TEXT NOT NULL,
+    amount NUMERIC(78, 0) NOT NULL,
+    market_id BIGINT NOT NULL,
+    round_id BIGINT NOT NULL,
+    side TEXT NOT NULL CHECK (side IN ('UP', 'DOWN')),
+    delegation_nonce BIGINT NOT NULL,
+    delegation_pda TEXT NOT NULL,
+    trade_signature TEXT,
+    status TEXT NOT NULL CHECK (status IN ('credited_pending_buy', 'confirmed')),
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS allowance_fundings_wallet_created_idx
+    ON allowance_fundings (wallet_address, created_at);
+
 CREATE TABLE IF NOT EXISTS cash_sol_deposit_quotes (
     quote_id TEXT PRIMARY KEY,
     wallet_address TEXT NOT NULL,

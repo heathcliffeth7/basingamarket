@@ -295,6 +295,26 @@ pub struct CashDepositRow {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AllowanceFundingRow {
+    pub idempotency_key: String,
+    pub wallet_address: String,
+    pub funding_signature: String,
+    pub mint: String,
+    pub source_token_account: String,
+    pub vault_token_account: String,
+    pub amount: u128,
+    pub market_id: u64,
+    pub round_id: u64,
+    pub side: String,
+    pub delegation_nonce: u64,
+    pub delegation_pda: String,
+    pub trade_signature: Option<String>,
+    pub status: String,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SolDepositQuoteRow {
     pub quote_id: String,
     pub wallet_address: String,

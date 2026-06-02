@@ -32,6 +32,7 @@ fn account_history_snapshot(now: chrono::DateTime<chrono::Utc>) -> CashProjectio
         payout_claims: vec![],
         profiles: vec![],
         cash_deposits: vec![],
+        allowance_fundings: vec![],
         sol_deposit_quotes: vec![],
         sol_deposits: vec![],
         transfer_deposit_quotes: vec![],

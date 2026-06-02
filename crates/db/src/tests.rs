@@ -370,6 +370,57 @@ async fn sol_deposit_ledger_uses_quote_once_and_updates_total_cash() {
 }
 
 #[tokio::test]
+async fn allowance_funding_credits_idempotency_key_once_and_rejects_signature_reuse() {
+    let store = InMemoryProjectionStore::default();
+    let now = Utc::now();
+    let row = AllowanceFundingRow {
+        idempotency_key: "allowance-buy-1".to_owned(),
+        wallet_address: TEST_OWNER.to_owned(),
+        funding_signature: "allowance-funding-signature".to_owned(),
+        mint: "4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU".to_owned(),
+        source_token_account: "source-token-account".to_owned(),
+        vault_token_account: "vault-token-account".to_owned(),
+        amount: 2_000_000,
+        market_id: 1,
+        round_id: 5928462,
+        side: "UP".to_owned(),
+        delegation_nonce: 7,
+        delegation_pda: "delegation-pda".to_owned(),
+        trade_signature: None,
+        status: "credited_pending_buy".to_owned(),
+        created_at: now,
+        updated_at: now,
+    };
+
+    let (balance, credited) = store.record_allowance_funding(row.clone()).await.unwrap();
+    assert!(credited);
+    assert_eq!(balance.cash_balance, 2_000_000);
+
+    let (balance, credited) = store.record_allowance_funding(row.clone()).await.unwrap();
+    assert!(!credited);
+    assert_eq!(balance.cash_balance, 2_000_000);
+
+    let mut reused_signature = row;
+    reused_signature.idempotency_key = "allowance-buy-2".to_owned();
+    let error = store
+        .record_allowance_funding(reused_signature)
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("signature already exists"));
+
+    let marked = store
+        .mark_allowance_funding_trade("allowance-buy-1", "cash-buy-signature".to_owned())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(marked.status, "confirmed");
+    assert_eq!(
+        marked.trade_signature.as_deref(),
+        Some("cash-buy-signature")
+    );
+}
+
+#[tokio::test]
 async fn transfer_deposit_ledger_uses_quote_once_and_updates_cash() {
     let store = InMemoryProjectionStore::default();
     let quote = TransferDepositQuoteRow {

@@ -34,16 +34,16 @@ const DEFAULT_CASH_BUY_KEYPAIR: &str = "~/.config/solana/basingamarket-devnet-va
 
 #[derive(Debug, Deserialize)]
 pub(crate) struct BuyIntentRequest {
-    buyer_wallet: String,
-    side: IntentSide,
-    usdc_in: String,
-    market_id: Option<u64>,
-    slippage_bps: Option<u16>,
+    pub(crate) buyer_wallet: String,
+    pub(crate) side: IntentSide,
+    pub(crate) usdc_in: String,
+    pub(crate) market_id: Option<u64>,
+    pub(crate) slippage_bps: Option<u16>,
 }
 
 #[derive(Debug, Deserialize, Clone, Copy)]
 #[serde(rename_all = "UPPERCASE")]
-enum IntentSide {
+pub(crate) enum IntentSide {
     Up,
     Down,
 }
@@ -56,7 +56,7 @@ impl IntentSide {
         }
     }
 
-    fn as_str(self) -> &'static str {
+    pub(crate) fn as_str(self) -> &'static str {
         match self {
             Self::Up => "UP",
             Self::Down => "DOWN",
@@ -96,15 +96,15 @@ struct BuyIntentInstruction {
 
 #[derive(Debug, Serialize)]
 pub(crate) struct CashBuyResponse {
-    status: &'static str,
-    cluster: String,
-    program_id: String,
-    round: String,
-    position_lot: String,
-    lot_id: String,
-    signature: String,
-    explorer_url: String,
-    cash_balance: String,
+    pub(crate) status: &'static str,
+    pub(crate) cluster: String,
+    pub(crate) program_id: String,
+    pub(crate) round: String,
+    pub(crate) position_lot: String,
+    pub(crate) lot_id: String,
+    pub(crate) signature: String,
+    pub(crate) explorer_url: String,
+    pub(crate) cash_balance: String,
     quote: BuyIntentQuote,
 }
 
@@ -283,7 +283,7 @@ pub(crate) async fn execute_market_buy(
     }))
 }
 
-async fn execute_cash_buy_inner(
+pub(crate) async fn execute_cash_buy_inner(
     state: &AppState,
     round_id: u64,
     input: BuyIntentRequest,

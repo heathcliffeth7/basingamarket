@@ -1,18 +1,17 @@
-use std::{
-    collections::BTreeSet,
-    fmt::Display,
-    path::{Path, PathBuf},
-};
+use std::{collections::BTreeSet, fmt::Display, path::Path};
 
-use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use tokio::fs;
 
+mod backup;
+use backup::backup_existing_cash_projection_snapshot;
+
 use crate::{
-    memory::rebuild_cash_ticket_projection_from_snapshot, BusdcMintRow, CashBalanceRow, CashBidRow,
-    CashDepositRow, CashResaleRow, CashTradeReservationRow, CashTradeRow, CashWithdrawalQuoteRow,
-    CashWithdrawalRow, DbError, InMemoryProjectionStore, PayoutClaimRow, ProfileRow,
-    SolDepositQuoteRow, SolDepositRow, TransferDepositQuoteRow, TransferDepositRow,
+    memory::rebuild_cash_ticket_projection_from_snapshot, AllowanceFundingRow, BusdcMintRow,
+    CashBalanceRow, CashBidRow, CashDepositRow, CashResaleRow, CashTradeReservationRow,
+    CashTradeRow, CashWithdrawalQuoteRow, CashWithdrawalRow, DbError, InMemoryProjectionStore,
+    PayoutClaimRow, ProfileRow, SolDepositQuoteRow, SolDepositRow, TransferDepositQuoteRow,
+    TransferDepositRow,
 };
 
 const CASH_PROJECTION_SNAPSHOT_VERSION: u32 = 1;
@@ -37,6 +36,8 @@ pub struct CashProjectionSnapshot {
     #[serde(default)]
     pub profiles: Vec<ProfileRow>,
     pub cash_deposits: Vec<CashDepositRow>,
+    #[serde(default)]
+    pub allowance_fundings: Vec<AllowanceFundingRow>,
     pub sol_deposit_quotes: Vec<SolDepositQuoteRow>,
     pub sol_deposits: Vec<SolDepositRow>,
     pub transfer_deposit_quotes: Vec<TransferDepositQuoteRow>,
@@ -59,6 +60,7 @@ impl InMemoryProjectionStore {
             payout_claims: state.payout_claims.values().cloned().collect(),
             profiles: state.profiles.values().cloned().collect(),
             cash_deposits: state.cash_deposits.values().cloned().collect(),
+            allowance_fundings: state.allowance_fundings.values().cloned().collect(),
             sol_deposit_quotes: state.sol_deposit_quotes.values().cloned().collect(),
             sol_deposits: state.sol_deposits.values().cloned().collect(),
             transfer_deposit_quotes: state.transfer_deposit_quotes.values().cloned().collect(),
@@ -117,6 +119,11 @@ impl InMemoryProjectionStore {
             .cash_deposits
             .into_iter()
             .map(|row| (row.signature.clone(), row))
+            .collect();
+        state.allowance_fundings = snapshot
+            .allowance_fundings
+            .into_iter()
+            .map(|row| (row.idempotency_key.clone(), row))
             .collect();
         state.sol_deposit_quotes = snapshot
             .sol_deposit_quotes
@@ -252,6 +259,12 @@ impl InMemoryProjectionStore {
                 .entry(row.signature.clone())
                 .or_insert(row);
         }
+        for row in snapshot.allowance_fundings {
+            state
+                .allowance_fundings
+                .entry(row.idempotency_key.clone())
+                .or_insert(row);
+        }
         for row in snapshot.sol_deposit_quotes {
             state
                 .sol_deposit_quotes
@@ -316,6 +329,7 @@ fn ensure_profile_merge_preserves_ledgers(
     preserve_field!(cash_resales);
     preserve_field!(payout_claims);
     preserve_field!(cash_deposits);
+    preserve_field!(allowance_fundings);
     preserve_field!(sol_deposit_quotes);
     preserve_field!(sol_deposits);
     preserve_field!(transfer_deposit_quotes);
@@ -402,6 +416,16 @@ fn ensure_full_snapshot_preserves_account_history(
             .iter()
             .map(|row| row.signature.as_str()),
         next.cash_deposits.iter().map(|row| row.signature.as_str()),
+    )?;
+    ensure_no_missing_keys(
+        "allowance_fundings",
+        previous
+            .allowance_fundings
+            .iter()
+            .map(|row| row.idempotency_key.as_str()),
+        next.allowance_fundings
+            .iter()
+            .map(|row| row.idempotency_key.as_str()),
     )?;
     ensure_no_missing_keys(
         "sol_deposit_quotes",
@@ -496,6 +520,7 @@ fn snapshot_has_account_history(snapshot: &CashProjectionSnapshot) -> bool {
         || !snapshot.cash_resales.is_empty()
         || !snapshot.payout_claims.is_empty()
         || !snapshot.cash_deposits.is_empty()
+        || !snapshot.allowance_fundings.is_empty()
         || !snapshot.sol_deposit_quotes.is_empty()
         || !snapshot.sol_deposits.is_empty()
         || !snapshot.transfer_deposit_quotes.is_empty()
@@ -527,90 +552,6 @@ async fn write_cash_projection_snapshot(
     Ok(())
 }
 
-async fn backup_existing_cash_projection_snapshot(path: &Path) -> Result<(), DbError> {
-    match fs::metadata(path).await {
-        Ok(metadata) if metadata.is_file() => {}
-        Ok(_) => return Ok(()),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(error) => return Err(error.into()),
-    }
-
-    let backup_path = cash_projection_backup_path(path)?;
-    if let Some(parent) = backup_path.parent() {
-        fs::create_dir_all(parent).await?;
-    }
-    fs::copy(path, &backup_path).await?;
-    prune_cash_projection_backups(path).await
-}
-
-fn cash_projection_backup_path(path: &Path) -> Result<PathBuf, DbError> {
-    let (prefix, suffix) = cash_projection_backup_name_parts(path)?;
-    let timestamp = Utc::now().format("%Y%m%dT%H%M%S%9fZ");
-    let file_name = match suffix {
-        Some(suffix) => format!("{prefix}{timestamp}.{suffix}"),
-        None => format!("{prefix}{timestamp}"),
-    };
-    Ok(cash_projection_backup_dir(path).join(file_name))
-}
-
-fn cash_projection_backup_name_parts(path: &Path) -> Result<(String, Option<String>), DbError> {
-    let stem = path
-        .file_stem()
-        .and_then(|value| value.to_str())
-        .ok_or_else(|| DbError::Projection("cash snapshot path has no file stem".to_owned()))?;
-    let suffix = path
-        .extension()
-        .and_then(|value| value.to_str())
-        .map(str::to_owned);
-    Ok((format!("{stem}."), suffix))
-}
-
-fn cash_projection_backup_dir(path: &Path) -> PathBuf {
-    path.parent()
-        .filter(|parent| !parent.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."))
-        .join("backups")
-}
-
-async fn prune_cash_projection_backups(path: &Path) -> Result<(), DbError> {
-    let backup_dir = cash_projection_backup_dir(path);
-    let (prefix, suffix) = cash_projection_backup_name_parts(path)?;
-    let suffix = suffix.map(|suffix| format!(".{suffix}"));
-    let mut entries = Vec::new();
-    let mut read_dir = match fs::read_dir(&backup_dir).await {
-        Ok(read_dir) => read_dir,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(error) => return Err(error.into()),
-    };
-
-    while let Some(entry) = read_dir.next_entry().await? {
-        if !entry.file_type().await?.is_file() {
-            continue;
-        }
-        let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
-            continue;
-        };
-        let suffix_matches = suffix
-            .as_deref()
-            .map(|suffix| name.ends_with(suffix))
-            .unwrap_or(true);
-        if name.starts_with(&prefix) && suffix_matches {
-            entries.push((name, entry.path()));
-        }
-    }
-
-    if entries.len() <= CASH_PROJECTION_BACKUP_RETENTION {
-        return Ok(());
-    }
-
-    entries.sort_by(|left, right| left.0.cmp(&right.0));
-    let remove_count = entries.len() - CASH_PROJECTION_BACKUP_RETENTION;
-    for (_, path) in entries.into_iter().take(remove_count) {
-        fs::remove_file(path).await?;
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -638,6 +579,7 @@ mod tests {
             payout_claims: vec![],
             profiles: vec![],
             cash_deposits: vec![],
+            allowance_fundings: vec![],
             sol_deposit_quotes: vec![],
             sol_deposits: vec![],
             transfer_deposit_quotes: vec![],
@@ -746,6 +688,27 @@ mod tests {
                 updated_at: Utc::now(),
             })
             .await;
+        store
+            .record_allowance_funding(AllowanceFundingRow {
+                idempotency_key: "allowance-buy-1".to_owned(),
+                wallet_address: TEST_OWNER.to_owned(),
+                funding_signature: "allowance-funding-signature".to_owned(),
+                mint: TEST_OWNER.to_owned(),
+                source_token_account: "source-token-account".to_owned(),
+                vault_token_account: TEST_TREASURY.to_owned(),
+                amount: 2_000_000,
+                market_id: 1,
+                round_id: 5928462,
+                side: "UP".to_owned(),
+                delegation_nonce: 7,
+                delegation_pda: "delegation-pda".to_owned(),
+                trade_signature: None,
+                status: "credited_pending_buy".to_owned(),
+                created_at: Utc::now(),
+                updated_at: Utc::now(),
+            })
+            .await
+            .unwrap();
 
         store.save_cash_projection_snapshot(&path).await.unwrap();
         let reloaded = InMemoryProjectionStore::default();
@@ -757,7 +720,7 @@ mod tests {
                 .await
                 .unwrap()
                 .cash_balance,
-            5_000_000
+            7_000_000
         );
         assert_eq!(
             reloaded
@@ -777,7 +740,11 @@ mod tests {
             .get_sol_deposit("sol-deposit-signature")
             .await
             .is_some());
-        assert_eq!(reloaded.total_cash_balance().await.unwrap(), 5_000_000);
+        assert!(reloaded
+            .get_allowance_funding_by_idempotency_key("allowance-buy-1")
+            .await
+            .is_some());
+        assert_eq!(reloaded.total_cash_balance().await.unwrap(), 7_000_000);
 
         let _ = fs::remove_file(path).await;
     }
@@ -847,6 +814,7 @@ mod tests {
                 slot: 42,
                 created_at: now,
             }],
+            allowance_fundings: vec![],
             sol_deposit_quotes: vec![],
             sol_deposits: vec![SolDepositRow {
                 wallet_address: TEST_OWNER.to_owned(),

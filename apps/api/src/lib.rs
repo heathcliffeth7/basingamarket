@@ -1,5 +1,6 @@
 use std::{collections::HashMap, net::SocketAddr, path::PathBuf, sync::Arc};
 
+mod allowance_buy;
 mod busdc_mints;
 mod chain_status;
 mod crypto_projection;
@@ -77,6 +78,7 @@ pub struct AppState {
     pub chain_config: SolanaDevnetConfig,
     pub(crate) wallet_challenges: wallet_sessions::WalletChallengeStore,
     pub(crate) busdc_reserve_backer: BusdcReserveBacker,
+    pub(crate) allowance_transfer_backer: allowance_buy::AllowanceTransferBacker,
     pub(crate) devnet_round_bootstrap_requests: devnet_round_bootstrap::DevnetRoundBootstrapQueue,
     market_ws_sequences: Arc<tokio::sync::RwLock<HashMap<u64, u64>>>,
     projection_store_path: Option<Arc<PathBuf>>,
@@ -105,6 +107,7 @@ impl AppState {
             chain_config,
             wallet_challenges: wallet_sessions::WalletChallengeStore::default(),
             busdc_reserve_backer: BusdcReserveBacker::Script,
+            allowance_transfer_backer: allowance_buy::AllowanceTransferBacker::Script,
             devnet_round_bootstrap_requests:
                 devnet_round_bootstrap::DevnetRoundBootstrapQueue::default(),
             market_ws_sequences: Arc::new(tokio::sync::RwLock::new(HashMap::new())),
@@ -117,7 +120,6 @@ impl AppState {
         self.auth = auth;
         self
     }
-
     #[cfg(test)]
     pub(crate) fn with_privy_user_lookup(
         mut self,
@@ -126,7 +128,6 @@ impl AppState {
         self.privy_users = privy_users;
         self
     }
-
     pub fn with_price_provider(mut self, price_provider: MarketPriceProvider) -> Self {
         self.price_provider = price_provider;
         self
@@ -144,7 +145,6 @@ impl AppState {
         self.chain_config = chain_config;
         self
     }
-
     pub fn with_projection_store_path(mut self, path: Option<PathBuf>) -> Self {
         self.projection_store_path = path.map(Arc::new);
         self
@@ -340,6 +340,10 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/rounds/{round_id}/market-buy",
             post(trade_intent::execute_market_buy),
+        )
+        .route(
+            "/rounds/{round_id}/allowance-buy",
+            post(allowance_buy::execute_allowance_buy),
         )
         .route("/markets/{id}/canvas", get(get_canvas))
         .route("/markets/{id}/tickets", get(get_market_tickets))

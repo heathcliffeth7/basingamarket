@@ -805,7 +805,7 @@ fn deposit_liquidity_status(available_cash_reserve: u128) -> &'static str {
     }
 }
 
-async fn fetch_spl_token_balance(
+pub(crate) async fn fetch_spl_token_balance(
     client: &reqwest::Client,
     config: &SolanaDevnetConfig,
     token_account: &str,

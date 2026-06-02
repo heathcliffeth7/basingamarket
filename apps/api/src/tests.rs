@@ -261,6 +261,7 @@ async fn seeded_state_with_price(price_header: MarketPriceHeaderResponse) -> App
     state
 }
 
+mod allowance_buy;
 mod busdc_mints;
 mod market_curve_realtime;
 mod profile_metadata;
