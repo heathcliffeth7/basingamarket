@@ -148,6 +148,7 @@ describe('AppShell header cash and deposit controls', () => {
     expect(html).toContain('aria-label="Mint BUSDC"');
     expect(html).toContain('data-testid="cash-wallet-icon"');
     expect(html).toContain('aria-label="Active wallet"');
+    expect(html.indexOf('aria-label="Mint BUSDC"')).toBeLessThan(html.indexOf('aria-label="BUSDC balance"'));
     expect(html).not.toContain('aria-label="Switch wallet"');
     expect(html).not.toContain('aria-label="Profile"');
   });
@@ -165,6 +166,7 @@ describe('AppShell header cash and deposit controls', () => {
 
     expect(html).toContain('aria-label="Active wallet"');
     expect(html).toContain(shortWalletAddress(SOLANA_DEVNET_PUBKEY));
+    expect(html.indexOf('aria-label="Mint BUSDC"')).toBeLessThan(html.indexOf('aria-label="BUSDC balance"'));
     expect(html).not.toContain('aria-label="Switch wallet"');
   });
 
