@@ -99,11 +99,11 @@ export function AuthenticatedHeaderControls({
 
   return (
     <>
+      {mintControl}
       <BusdcBalancePill
         cashValue={cashValue}
         compact={compact}
       />
-      {mintControl}
       {!compact ? (
         <button className="text-terminal-muted hover:text-terminal-text" type="button" aria-label="Notifications">
           <Bell size={19} />
